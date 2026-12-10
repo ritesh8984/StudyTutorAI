@@ -92,3 +92,10 @@ StudyTutorAI/
 │   └── export_yolo_onnx.py  # One-time YOLO11s PyTorch -> ONNX exporter
 └── docs/                    # Architecture, PRD, TRD, rules, and progress log
 ```
+
+---
+
+## License
+
+This project is licensed under the **MIT License** — see [LICENSE](LICENSE) for details.
+
