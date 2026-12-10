@@ -11,8 +11,10 @@ build/
 dist/
 *.log
 
-# Large PyTorch model weights (runtime uses assets/models/yolo11s.onnx)
-assets/models/*.pt
+# Large PyTorch weights & binaries (runtime uses assets/models/yolo11s.onnx < 50 MB; releases go to GitHub Releases)
+*.pt
+*.exe
+*.zip
 
 # Local user config (contains local audio file paths & personal settings)
 config.json

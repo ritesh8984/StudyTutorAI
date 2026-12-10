@@ -34,13 +34,13 @@ A **100% offline, privacy-first Windows desktop AI study monitor** that stays co
 ## Quick Start
 
 ### Option 1: Download Windows Standalone `.exe` (No Python Required)
-1. Download `StudyTutorAI-v1.0.0-Windows.zip` from the [GitHub Releases](../../releases) page.
+1. Download `StudyTutorAI-v1.0.0-Windows.zip` from the [GitHub Releases](https://github.com/ritesh8984/StudyTutorAI/releases) page.
 2. Extract the folder and run **`StudyTutorAI.exe`**.
 3. User settings persist automatically in `%APPDATA%\StudyTutorAI\config.json`.
 
 ### Option 2: Run from Source
 ```powershell
-git clone <your-repo-url>
+git clone https://github.com/ritesh8984/StudyTutorAI.git
 cd StudyTutorAI
 
 py -3.12 -m venv .venv
