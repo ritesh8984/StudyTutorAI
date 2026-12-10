@@ -1,0 +1,8 @@
+opencv-python
+mediapipe
+onnxruntime
+numpy
+pygame
+customtkinter
+pillow
+pystray

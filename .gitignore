@@ -1,0 +1,23 @@
+# Python & virtual environment
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# PyInstaller build outputs
+build/
+dist/
+*.log
+
+# Large PyTorch model weights (runtime uses assets/models/yolo11s.onnx)
+assets/models/*.pt
+
+# Local user config (contains local audio file paths & personal settings)
+config.json
+
+# OS / IDE clutter
+.DS_Store
+Thumbs.db
+*.tmp
