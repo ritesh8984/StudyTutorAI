@@ -3,23 +3,340 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
+import logging
+import socket
 import sys
+import threading
 import time
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 import cv2
 import numpy as np
 
 from core.audio import AudioManager
 from core.camera import CameraStream
-from core.config import load_config
+from core.config import get_app_root, load_config
 from core.detectors import FaceEyeDetector, ObjectDetector
 from core.state_engine import MonitorSnapshot, StateEngine
 
 WINDOW_NAME = "StudyTutorAI - Phase 3"
 DEFAULT_CONFIG_PATH = Path("config.json")
 MAX_CONSECUTIVE_READ_FAILURES = 30
+APP_USER_MODEL_ID = "RiteshKumarSahu.StudyTutorAI.1.0"
+SINGLE_INSTANCE_MUTEX_NAME = "Local\\StudyTutorAI_SingleInstance_Mutex"
+WAKE_SIGNAL = b"WAKE"
+ERROR_ALREADY_EXISTS = 183
+_FROZEN_LOG_ATTR = "_studytutor_frozen_log"
+
+
+class _RotatingLogStream:
+    """Thread-safe stdout/stderr proxy writing into a shared RotatingFileHandler."""
+
+    encoding = "utf-8"
+    errors = "replace"
+    closed = False
+
+    def __init__(self, handler: RotatingFileHandler) -> None:
+        self._handler = handler
+
+    def write(self, message: str) -> int:
+        if not message:
+            return 0
+        text = str(message)
+        self._handler.acquire()
+        try:
+            if self._handler.stream is None:
+                self._handler.stream = self._handler._open()
+            stream = self._handler.stream
+            if stream is not None:
+                if self._handler.maxBytes > 0:
+                    stream.seek(0, 2)
+                    encoded_len = len(text.encode(self.encoding, self.errors))
+                    if stream.tell() + encoded_len >= self._handler.maxBytes:
+                        self._handler.doRollover()
+                        stream = self._handler.stream
+                if stream is not None:
+                    stream.write(text)
+                    stream.flush()
+        except Exception:
+            pass
+        finally:
+            self._handler.release()
+        return len(text)
+
+    def writelines(self, lines: Sequence[str]) -> None:
+        for line in lines:
+            self.write(line)
+
+    def flush(self) -> None:
+        self._handler.acquire()
+        try:
+            if self._handler.stream is not None:
+                self._handler.stream.flush()
+        except Exception:
+            pass
+        finally:
+            self._handler.release()
+
+    def isatty(self) -> bool:
+        return False
+
+    def writable(self) -> bool:
+        return True
+
+    def readable(self) -> bool:
+        return False
+
+    def close(self) -> None:
+        pass
+
+
+def configure_frozen_logging(
+    log_dir: Optional[Path] = None, force: bool = False
+) -> Optional[Path]:
+    """Redirect stdout/stderr and root logging to rotating app.log in frozen builds."""
+    if not force and not getattr(sys, "frozen", False):
+        return None
+
+    target_dir = Path(log_dir) if log_dir is not None else get_app_root()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    log_path = target_dir / "app.log"
+
+    handler = RotatingFileHandler(
+        log_path,
+        maxBytes=1_048_576,
+        backupCount=2,
+        encoding="utf-8",
+        delay=False,
+    )
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    )
+    setattr(handler, _FROZEN_LOG_ATTR, True)
+
+    root_logger = logging.getLogger()
+    for existing in list(root_logger.handlers):
+        is_prior_frozen = getattr(existing, _FROZEN_LOG_ATTR, False)
+        is_null_stream = (
+            isinstance(existing, logging.StreamHandler) and existing.stream is None
+        )
+        if is_prior_frozen or is_null_stream:
+            root_logger.removeHandler(existing)
+            try:
+                existing.close()
+            except Exception:
+                pass
+    if root_logger.level == logging.NOTSET or root_logger.level > logging.INFO:
+        root_logger.setLevel(logging.INFO)
+    root_logger.addHandler(handler)
+
+    proxy = _RotatingLogStream(handler)
+    sys.stdout = proxy  # type: ignore[assignment]
+    sys.stderr = proxy  # type: ignore[assignment]
+    return log_path
+
+
+def set_app_user_model_id(app_id: str = APP_USER_MODEL_ID) -> bool:
+    """Assign an explicit Windows AppUserModelID so Taskbar icon & grouping work."""
+    if sys.platform != "win32":
+        return False
+    try:
+        shell32 = ctypes.windll.shell32  # type: ignore[attr-defined]
+        return int(shell32.SetCurrentProcessExplicitAppUserModelID(str(app_id))) == 0
+    except Exception:
+        return False
+
+
+class SingleInstanceGuard:
+    """Windows named-mutex + localhost wakeup guard preventing duplicate instances."""
+
+    def __init__(
+        self,
+        mutex_name: str = SINGLE_INSTANCE_MUTEX_NAME,
+        port_file: Optional[Path] = None,
+    ) -> None:
+        self._mutex_name = mutex_name
+        self._port_file = (
+            Path(port_file)
+            if port_file is not None
+            else (get_app_root() / "instance.port")
+        )
+        self._mutex_handle: Optional[int] = None
+        self._kernel32 = (
+            ctypes.WinDLL("kernel32", use_last_error=True)
+            if sys.platform == "win32"
+            else None
+        )
+        if self._kernel32 is not None:
+            self._kernel32.CreateMutexW.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_bool,
+                ctypes.c_wchar_p,
+            ]
+            self._kernel32.CreateMutexW.restype = ctypes.c_void_p
+            self._kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            self._kernel32.CloseHandle.restype = ctypes.c_bool
+
+        self._server_sock: Optional[socket.socket] = None
+        self._listener_thread: Optional[threading.Thread] = None
+        self._stop_event = threading.Event()
+        self._listen_port: Optional[int] = None
+        self._wake_lock = threading.Lock()
+        self._wake_callback: Optional[Callable[[], None]] = None
+        self._pending_wake: bool = False
+
+    def acquire(self) -> bool:
+        """Acquire named mutex and start loopback wake server on the primary instance."""
+        if self._kernel32 is not None:
+            ctypes.set_last_error(0)
+            handle = self._kernel32.CreateMutexW(None, False, self._mutex_name)
+            last_err = ctypes.get_last_error()
+            if not handle:
+                self._start_wake_server()
+                return True
+            if last_err == ERROR_ALREADY_EXISTS:
+                self._kernel32.CloseHandle(handle)
+                return False
+            self._mutex_handle = handle
+
+        self._start_wake_server()
+        return True
+
+    def _start_wake_server(self) -> None:
+        if self._server_sock is not None:
+            return
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.bind(("127.0.0.1", 0))
+            sock.listen(4)
+            sock.settimeout(0.5)
+            port = int(sock.getsockname()[1])
+        except OSError as exc:
+            logging.getLogger(__name__).warning(
+                "Could not start single-instance wake listener: %s", exc
+            )
+            return
+
+        self._server_sock = sock
+        self._listen_port = port
+        try:
+            self._port_file.parent.mkdir(parents=True, exist_ok=True)
+            self._port_file.write_text(str(port), encoding="utf-8")
+        except OSError:
+            pass
+
+        self._stop_event.clear()
+        self._listener_thread = threading.Thread(
+            target=self._accept_loop,
+            name="SingleInstanceWakeListener",
+            daemon=True,
+        )
+        self._listener_thread.start()
+
+    def _accept_loop(self) -> None:
+        sock = self._server_sock
+        if sock is None:
+            return
+        while not self._stop_event.is_set():
+            try:
+                conn, _addr = sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                conn.settimeout(1.0)
+                data = conn.recv(64)
+                if data.strip().upper().startswith(WAKE_SIGNAL):
+                    self._trigger_wake()
+            except OSError:
+                pass
+            finally:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+    def set_wake_callback(self, callback: Callable[[], None]) -> None:
+        """Register the callback invoked when a duplicate launch sends WAKE."""
+        should_fire = False
+        with self._wake_lock:
+            self._wake_callback = callback
+            if self._pending_wake:
+                self._pending_wake = False
+                should_fire = True
+        if should_fire:
+            try:
+                callback()
+            except Exception:
+                pass
+
+    def _trigger_wake(self) -> None:
+        with self._wake_lock:
+            callback = self._wake_callback
+            if callback is None:
+                self._pending_wake = True
+                return
+        try:
+            callback()
+        except Exception:
+            pass
+
+    def notify_existing_instance(
+        self, timeout_sec: float = 0.5, retries: int = 5
+    ) -> bool:
+        """Send WAKE to the active primary instance over localhost TCP."""
+        for attempt in range(max(1, retries)):
+            try:
+                raw_port = self._port_file.read_text(encoding="utf-8").strip()
+                port = int(raw_port)
+                if not (1 <= port <= 65535):
+                    raise ValueError(f"Invalid port: {raw_port}")
+                with socket.create_connection(
+                    ("127.0.0.1", port), timeout=timeout_sec
+                ) as client:
+                    client.sendall(WAKE_SIGNAL)
+                return True
+            except (OSError, ValueError):
+                if attempt + 1 < retries:
+                    time.sleep(0.05)
+        return False
+
+    def release(self) -> None:
+        """Stop loopback wake listener, clean up port file, and close mutex handle."""
+        self._stop_event.set()
+        sock = self._server_sock
+        self._server_sock = None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        if self._listener_thread is not None and self._listener_thread.is_alive():
+            self._listener_thread.join(timeout=1.0)
+        self._listener_thread = None
+
+        if self._listen_port is not None:
+            try:
+                if (
+                    self._port_file.is_file()
+                    and self._port_file.read_text(encoding="utf-8").strip()
+                    == str(self._listen_port)
+                ):
+                    self._port_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+        self._listen_port = None
+
+        if self._mutex_handle is not None and self._kernel32 is not None:
+            try:
+                self._kernel32.CloseHandle(self._mutex_handle)
+            except Exception:
+                pass
+            self._mutex_handle = None
 
 # BGR color palette for OpenCV overlay
 COLOR_GREEN = (0, 255, 0)
@@ -313,12 +630,29 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[Sequence[str]] = None) -> None:
     """Launch the CustomTkinter desktop app by default, or --cli debug runner."""
     args = _build_arg_parser().parse_args(argv)
-    if args.cli:
-        exit_code = run_phase3_monitor(DEFAULT_CONFIG_PATH)
-    else:
-        from ui.app import run_app
+    if not args.cli:
+        configure_frozen_logging()
+        set_app_user_model_id()
 
-        exit_code = run_app(DEFAULT_CONFIG_PATH)
+    guard = SingleInstanceGuard()
+    if not guard.acquire():
+        guard.notify_existing_instance()
+        return
+
+    exit_code = 0
+    try:
+        if args.cli:
+            exit_code = run_phase3_monitor(DEFAULT_CONFIG_PATH)
+        else:
+            from ui.app import run_app
+
+            exit_code = run_app(
+                DEFAULT_CONFIG_PATH,
+                register_wake_callback=guard.set_wake_callback,
+            )
+    finally:
+        guard.release()
+
     if exit_code != 0:
         raise SystemExit(exit_code)
 

@@ -9,7 +9,7 @@ import time
 import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import filedialog
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import customtkinter as ctk
 from PIL import Image, ImageTk
@@ -176,7 +176,7 @@ class StudyTutorApp(ctk.CTk):
         )
         self._tray.start()
 
-        self.protocol("WM_DELETE_WINDOW", self.quit_app)
+        self.protocol("WM_DELETE_WINDOW", self._on_close_requested)
         self.bind("<space>", self._on_space_key)
         self._poll_after_id = self.after(self._get_poll_interval_ms(), self._poll_ui)
 
@@ -915,18 +915,36 @@ class StudyTutorApp(ctk.CTk):
         self.withdraw()
 
     def restore_from_tray(self) -> None:
-        """Restore the desktop window from the Windows system tray."""
+        """Restore the desktop window from the Windows system tray or minimized state."""
         if self._is_quitting:
             return
         self._is_hidden_to_tray = False
         self._service.set_ui_visible(True)
         self.deiconify()
+        try:
+            if self.state() == "iconic":
+                self.state("normal")
+        except Exception:
+            pass
         self._apply_windows_dark_titlebar()
         self.lift()
         try:
+            self.attributes("-topmost", True)
+            self.attributes("-topmost", False)
             self.focus_force()
         except Exception:
             pass
+
+    def request_restore(self) -> None:
+        """Thread-safe entry point to bring the window to the front from external threads."""
+        self._schedule_on_ui(self.restore_from_tray)
+
+    def _on_close_requested(self) -> None:
+        """Minimize to the system tray during active sessions, or exit when IDLE."""
+        if self._service.is_running:
+            self.minimize_to_tray()
+        else:
+            self.quit_app()
 
     def _update_session_timer(self, status: ServiceStatus) -> None:
         """Advance or pause the HH:MM:SS session stopwatch."""
@@ -1165,8 +1183,13 @@ class StudyTutorApp(ctk.CTk):
             pass
 
 
-def run_app(config_path: Path | str = "config.json") -> int:
+def run_app(
+    config_path: Path | str = "config.json",
+    register_wake_callback: Optional[Callable[[Callable[[], None]], None]] = None,
+) -> int:
     """Launch the StudyTutorAI CustomTkinter desktop application."""
     app = StudyTutorApp(config_path=config_path)
+    if register_wake_callback is not None:
+        register_wake_callback(app.request_restore)
     app.mainloop()
     return 0

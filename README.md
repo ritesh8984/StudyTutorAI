@@ -33,10 +33,10 @@ A **100% offline, privacy-first Windows desktop AI study monitor** that stays co
 
 ## Quick Start
 
-### Option 1: Download Windows Standalone `.exe` (No Python Required)
-1. Download `StudyTutorAI-v1.0.0-Windows.zip` from the [GitHub Releases](https://github.com/ritesh8984/StudyTutorAI/releases) page.
-2. Extract the folder and run **`StudyTutorAI.exe`**.
-3. User settings persist automatically in `%APPDATA%\StudyTutorAI\config.json`.
+### Option 1: Download & Install Windows Standalone App (No Python Required)
+1. Download `StudyTutorAI-v1.0.1-Windows.zip` from the [GitHub Releases](https://github.com/ritesh8984/StudyTutorAI/releases) page.
+2. Extract the archive and run **`Install_StudyTutorAI.bat`** to install into `%LOCALAPPDATA%\StudyTutorAI` with Desktop and Start Menu shortcuts (or run **`StudyTutorAI\StudyTutorAI.exe`** directly).
+3. Settings and rotating diagnostics persist automatically in `%APPDATA%\StudyTutorAI\config.json` and `%APPDATA%\StudyTutorAI\app.log`. Clicking `X` while monitoring minimizes cleanly to the system tray; relaunching brings the existing window back to the front.
 
 ### Option 2: Run from Source
 ```powershell
@@ -89,7 +89,8 @@ StudyTutorAI/
 │   ├── models/              # Local AI weights (face_landmarker.task, yolo11s.onnx)
 │   └── sounds/              # Built-in default_alert.wav fallback tone
 ├── scripts/
-│   └── export_yolo_onnx.py  # One-time YOLO11s PyTorch -> ONNX exporter
+│   ├── Install_StudyTutorAI.bat # Windows %LOCALAPPDATA% & shortcut installer
+│   └── export_yolo_onnx.py      # One-time YOLO11s PyTorch -> ONNX exporter
 └── docs/                    # Architecture, PRD, TRD, rules, and progress log
 ```
 

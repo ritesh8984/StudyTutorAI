@@ -7,7 +7,7 @@
 - **Goal:** Offline webcam-based study tutor & focus monitor that stays silent during normal study and plays user-selected custom sounds on Phone Usage, Sleeping (closed eyes), or Left Seat (absence).
 
 ## Current Phase
-- **Active Phase:** Phase 5 (Windows `.exe` Packaging Complete — Ready for GitHub Publish).
+- **Active Phase:** Complete (`v1.0.1` Native Windows App Released).
 - **Last Updated:** 2026-12-10
 
 ## Non-Negotiable Performance Rule
@@ -36,6 +36,7 @@
 - `[x]` **Phase 4:** `CustomTkinter` dark-mode UI + system tray + camera preview toggle + Windows 11/Linear UI polish (`1040x660`, DWM dark titlebar, tinted semantic pills, `AI Overlay` toggle, session alert pills). (Verified on Windows.)
 - `[x]` **Phase 4.5 (Optimization & Accuracy):** Exported `yolo11s.pt` to `yolo11s.onnx` (`onnxruntime`, zero `torch`/`ultralytics` runtime imports, `~233 MB` RSS), thread capping (`cv2.setNumThreads(2)`), customizable Target FPS (`5–30`), person-ROI head-crop distance fallback, `0.45` blink threshold, and `0.85s` sleep flicker grace.
 - `[x]` **Phase 5:** PyInstaller Windows `--onedir --noconsole` `.exe` build (`dist/StudyTutorAI/StudyTutorAI.exe`, `413.64 MB` unpacked; `dist/StudyTutorAI-v1.0.0-Windows.zip`, `179.02 MB`), `%APPDATA%/StudyTutorAI/config.json` seeding, `assets/icon.ico`, `.gitignore`, and `README.md`.
+- `[x]` **v1.0.1 Native Windows App Upgrade:** Assigned `SetCurrentProcessExplicitAppUserModelID("RiteshKumarSahu.StudyTutorAI.1.0")`, added Windows named-mutex single-instance guard + localhost TCP wake restore, close-to-tray (`WM_DELETE_WINDOW` minimizes when active, exits when `IDLE`), rotating `%APPDATA%\StudyTutorAI\app.log` stream redirection in frozen builds, rebuilt `dist/StudyTutorAI-v1.0.1-Windows.zip` (`413.69 MB` unpacked; `179.07 MB` zipped) with `scripts/Install_StudyTutorAI.bat` (`%LOCALAPPDATA%\StudyTutorAI` + Desktop & Start Menu shortcuts), and verified locally.
 
 ## Known Watch-Outs / Notes for Upcoming Phases
 - On Windows, use `cv2.CAP_DSHOW` to avoid slow 10-second webcam initialization.
